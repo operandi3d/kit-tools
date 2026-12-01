@@ -9,8 +9,8 @@ jobs:
     uses: operandi3d/kit-tools/.github/workflows/kit-release.yml@v1
     permissions:
       contents: write
+    # The Operandi it needs comes from min_operandi in kit.toml.
     with:
-      min-operandi: "0.2.0"
       # Start with the one platform that's been tried; add
       # linux-x86_64 and windows-x86_64 once build-kit.sh is tested there.
       platforms: macos-aarch64

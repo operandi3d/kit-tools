@@ -10,7 +10,7 @@ jobs:
     uses: operandi3d/kit-tools/.github/workflows/kit-release.yml@v1
     permissions:
       contents: write
+    # The Operandi it needs comes from min_operandi in kit.toml.
     with:
-      min-operandi: "0.2.0"
       # Plasticity's tests, as in its check.yml; each kit puts its own.
       test-command: python -I tests/test_panel.py && python -I tests/test_math.py

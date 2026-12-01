@@ -10,8 +10,10 @@ ready-to-install downloads on that repo's Releases page.
    (a kit with no helper program) or
    [`examples/release-with-helper.yml`](examples/release-with-helper.yml)
    (a kit with a helper built per platform by `build-kit.sh`) to
-   `.github/workflows/release.yml` in the kit repo, and set
-   `min-operandi` and `test-command`.
+   `.github/workflows/release.yml` in the kit repo and set `test-command`.
+   Put `min_operandi = "0.2.0"` (the oldest Operandi the kit works with)
+   in kit.toml's `[kit]`: Operandi checks it on install and the release
+   notes say "Works with Operandi 0.2.0 or newer".
 2. Bump `version` in `kit.toml`, commit, and push a tag `v<version>`
    (e.g. `v0.4.1`). Making a release with that tag on the GitHub website
    works too: the files are added to it.
@@ -24,7 +26,7 @@ publishes the release with a "works with" line and checksums.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `min-operandi` | (required) | Oldest Operandi release the kit works with, e.g. `0.2.0` |
+| `min-operandi` | from kit.toml | Only for kits without `min_operandi` in kit.toml; must match it when both are set |
 | `platforms` | `any` | `any` for a kit with no helper, else a comma list of `macos-aarch64`, `linux-x86_64`, `windows-x86_64` |
 | `test-command` | none | Bash run on each platform after building; `$KIT_PLATFORM` names the platform |
 | `python-version` | `3.13` | Python used for tests and packing |

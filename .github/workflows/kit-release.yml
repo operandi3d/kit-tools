@@ -27,9 +27,12 @@ on:
         type: string
         default: any
       min-operandi:
-        description: The oldest Operandi release this kit works with, e.g. "0.2.0".
+        description: >-
+          The oldest Operandi release this kit works with, e.g. "0.2.0".
+          Leave it out when kit.toml says min_operandi (preferred: Operandi
+          itself then checks it too); if both are given they must agree.
         type: string
-        required: true
+        default: ""
       test-command:
         description: >-
           Run on each platform after building (bash). $KIT_PLATFORM holds
@@ -58,6 +61,7 @@ jobs:
       version: ${{ steps.kit.outputs.version }}
       api: ${{ steps.kit.outputs.api }}
       licence: ${{ steps.kit.outputs.licence }}
+      min_operandi: ${{ steps.kit.outputs.min_operandi }}
       matrix: ${{ steps.kit.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +72,7 @@ jobs:
         name: Read kit.toml and plan the builds
         env:
           PLATFORMS: ${{ inputs.platforms }}
+          MIN_INPUT: ${{ inputs.min-operandi }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -91,13 +96,20 @@ jobs:
               sys.exit(f"::error::Unknown platforms {bad}; use any, or a list of {list(runners)[1:]}")
           if "any" in wanted and len(wanted) > 1:
               sys.exit("::error::'any' means one file for every computer; don't list it with other platforms.")
+          from_kit = str(kit.get("min_operandi", "")).strip()
+          from_input = os.environ["MIN_INPUT"].strip()
+          if from_kit and from_input and from_kit != from_input:
+              sys.exit(f"::error::kit.toml says min_operandi = {from_kit} but the workflow says min-operandi: {from_input}; keep one.")
+          min_operandi = from_kit or from_input
+          if not min_operandi:
+              sys.exit('::error::Say which Operandi the kit needs: min_operandi = "0.2.0" in kit.toml [kit].')
           if has_helper and wanted == ["any"]:
               sys.exit("::error::kit.toml names a helper program: list the platforms to build it for.")
           matrix = [{"platform": p, "runner": runners[p]} for p in wanted]
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               for k, v in {"id": kit["id"], "name": kit["name"], "version": version,
                            "api": kit["api_version"], "licence": kit.get("licence", ""),
-                           "matrix": json.dumps(matrix)}.items():
+                           "min_operandi": min_operandi, "matrix": json.dumps(matrix)}.items():
                   out.write(f"{k}={v}\n")
           print(f"{kit['name']} {version} (kit API {kit['api_version']}) for {wanted}")
           PY
@@ -202,7 +214,7 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
           API: ${{ needs.check.outputs.api }}
           LICENCE: ${{ needs.check.outputs.licence }}
-          MIN_OPERANDI: ${{ inputs.min-operandi }}
+          MIN_OPERANDI: ${{ needs.check.outputs.min_operandi }}
         run: |
           cd out
           sha256sum *.opkit > SHA256SUMS.txt
