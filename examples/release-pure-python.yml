@@ -1,0 +1,16 @@
+# .github/workflows/release.yml in a kit with no helper program
+# (After Effects Export, Plasticity Link, Octane Live Bridge).
+# Push a tag like v0.4.1 (matching kit.toml's version) and the release appears.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  release:
+    uses: operandi3d/kit-tools/.github/workflows/kit-release.yml@v1
+    permissions:
+      contents: write
+    with:
+      min-operandi: "0.2.0"
+      # Plasticity's tests, as in its check.yml; each kit puts its own.
+      test-command: python -I tests/test_panel.py && python -I tests/test_math.py

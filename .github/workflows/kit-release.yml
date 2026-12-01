@@ -1,0 +1,248 @@
+# Shared release workflow for Operandi kits (a "reusable workflow").
+#
+# A kit repo calls it from a ten-line .github/workflows/release.yml (see
+# examples/ in operandi3d/kit-tools). When a
+# version tag like v0.2.0 is pushed, it:
+#
+#   1. checks kit.toml: the tag must match `version`; reads id, name, api_version
+#   2. builds and packs the kit once per platform it ships for
+#      ("any" for kits with no helper program: one file for every computer)
+#   3. runs the kit's tests on each platform's package
+#   4. makes the GitHub Release (or adds to one made on the website) with
+#      the .opkit files, SHA256SUMS.txt and "works with" notes
+#
+# File names: <id>-<version>-<platform>.opkit, e.g.
+#   ae_export-0.2.0-any.opkit
+#   step_import-1.0.0-macos-aarch64.opkit
+# The packing rules follow Operandi's scripts/package-kit.sh.
+name: Kit release
+
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: >-
+          "any" for a kit with no helper program, else a comma list of
+          macos-aarch64, linux-x86_64, windows-x86_64.
+        type: string
+        default: any
+      min-operandi:
+        description: The oldest Operandi release this kit works with, e.g. "0.2.0".
+        type: string
+        required: true
+      test-command:
+        description: >-
+          Run on each platform after building (bash). $KIT_PLATFORM holds
+          the platform name. Empty: no tests.
+        type: string
+        default: ""
+      python-version:
+        type: string
+        default: "3.13"
+      draft:
+        description: Make the release as a draft to check before publishing.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check kit.toml
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      id: ${{ steps.kit.outputs.id }}
+      name: ${{ steps.kit.outputs.name }}
+      version: ${{ steps.kit.outputs.version }}
+      api: ${{ steps.kit.outputs.api }}
+      licence: ${{ steps.kit.outputs.licence }}
+      matrix: ${{ steps.kit.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - id: kit
+        name: Read kit.toml and plan the builds
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, sys, tomllib
+          manifest = tomllib.load(open("kit.toml", "rb"))
+          kit = manifest["kit"]
+          has_helper = any("helper" in t for t in manifest.get("importer", []) + manifest.get("renderer", []))
+          version = kit["version"]
+          if os.environ["REF_TYPE"] == "tag" and os.environ["REF_NAME"] != f"v{version}":
+              sys.exit(f"::error::Tag {os.environ['REF_NAME']} doesn't match kit.toml version {version} (expected v{version}).")
+          runners = {
+              "any": "ubuntu-latest",
+              "macos-aarch64": "macos-latest",     # Apple silicon
+              "linux-x86_64": "ubuntu-22.04",      # older glibc: runs on more distributions
+              "windows-x86_64": "windows-latest",
+          }
+          wanted = [p.strip() for p in os.environ["PLATFORMS"].split(",") if p.strip()]
+          bad = [p for p in wanted if p not in runners]
+          if bad or not wanted:
+              sys.exit(f"::error::Unknown platforms {bad}; use any, or a list of {list(runners)[1:]}")
+          if "any" in wanted and len(wanted) > 1:
+              sys.exit("::error::'any' means one file for every computer; don't list it with other platforms.")
+          if has_helper and wanted == ["any"]:
+              sys.exit("::error::kit.toml names a helper program: list the platforms to build it for.")
+          matrix = [{"platform": p, "runner": runners[p]} for p in wanted]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for k, v in {"id": kit["id"], "name": kit["name"], "version": version,
+                           "api": kit["api_version"], "licence": kit.get("licence", ""),
+                           "matrix": json.dumps(matrix)}.items():
+                  out.write(f"{k}={v}\n")
+          print(f"{kit['name']} {version} (kit API {kit['api_version']}) for {wanted}")
+          PY
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      KIT_PLATFORM: ${{ matrix.platform }}
+      KIT_FILE: ${{ needs.check.outputs.id }}-${{ needs.check.outputs.version }}-${{ matrix.platform }}.opkit
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Reuse the downloaded runtime
+        if: matrix.platform != 'any' && hashFiles('build-kit.sh') != ''
+        uses: actions/cache@v4
+        with:
+          path: bin/${{ matrix.platform }}
+          key: runtime-${{ matrix.platform }}-${{ hashFiles('build-kit.sh', 'tools/**') }}
+      - name: Build the helper (build-kit.sh)
+        if: matrix.platform != 'any' && hashFiles('build-kit.sh') != ''
+        run: ./build-kit.sh
+      - name: Test
+        if: inputs.test-command != ''
+        run: ${{ inputs.test-command }}
+      - name: Pack ${{ env.KIT_FILE }}
+        # Same rules as Operandi's scripts/package-kit.sh, in Python so it
+        # also runs on Windows (no zip there). Keeps executable bits.
+        run: |
+          python -I - "$KIT_FILE" "$KIT_PLATFORM" <<'PY'
+          import os, stat, sys, zipfile
+          out, platform = sys.argv[1], sys.argv[2]
+          SKIP_TOP = {"dist", "tests", "target", "package.sh", "build-kit.sh"}
+          def wanted(rel):
+              parts = rel.split("/")
+              if parts[0] in SKIP_TOP or parts[-1] in (".DS_Store", "Cargo.lock"):
+                  return False
+              if "__pycache__" in parts or rel.endswith(".pyc"):
+                  return False
+              if parts[0] == "bin":
+                  # Only this platform's helper and runtime; dot folders
+                  # inside it stay (wheels keep libraries in .dylibs/).
+                  return len(parts) > 2 and parts[1] == platform and ".git" not in parts
+              if parts[0] == "licenses" and len(parts) > 2 and parts[1] in (
+                      "macos-aarch64", "macos-x86_64", "linux-x86_64", "windows-x86_64"):
+                  return parts[1] == platform
+              return not any(p.startswith(".") for p in parts)
+          n = 0
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+              for root, dirs, files in os.walk("."):
+                  dirs.sort()
+                  for f in sorted(files):
+                      path = os.path.join(root, f)
+                      rel = os.path.relpath(path, ".").replace(os.sep, "/")
+                      if rel == out or not wanted(rel) or os.path.islink(path):
+                          continue
+                      info = zipfile.ZipInfo.from_file(path, rel)
+                      info.compress_type = zipfile.ZIP_DEFLATED
+                      with open(path, "rb") as fh:
+                          z.writestr(info, fh.read())
+                      n += 1
+          if platform != "any":
+              with zipfile.ZipFile(out) as z:
+                  if not any(name.startswith(f"bin/{platform}/") for name in z.namelist()):
+                      sys.exit(f"::error::{out} has no bin/{platform}/: did build-kit.sh run?")
+          print(f"Packed {out}: {n} files, {os.path.getsize(out) / 1e6:.1f} MB")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kit-${{ matrix.platform }}
+          path: ${{ env.KIT_FILE }}
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: [check, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kit-*
+          merge-multiple: true
+          path: out
+      - name: Checksums and notes
+        env:
+          NAME: ${{ needs.check.outputs.name }}
+          VERSION: ${{ needs.check.outputs.version }}
+          API: ${{ needs.check.outputs.api }}
+          LICENCE: ${{ needs.check.outputs.licence }}
+          MIN_OPERANDI: ${{ inputs.min-operandi }}
+        run: |
+          cd out
+          sha256sum *.opkit > SHA256SUMS.txt
+          {
+            echo "**Works with:** Operandi $MIN_OPERANDI or newer (kit API $API)."
+            echo
+            echo "**Install:** download the file for your computer, then double-click it,"
+            echo "drop it on Operandi's window, or use System > Install Kit…"
+            echo
+            echo "| File | For |"
+            echo "|---|---|"
+            for f in *.opkit; do
+              case "$f" in
+                *-any.opkit) for="Every computer (macOS, Windows, Linux)" ;;
+                *-macos-aarch64.opkit) for="Mac with Apple silicon" ;;
+                *-windows-x86_64.opkit) for="Windows (64-bit Intel/AMD)" ;;
+                *-linux-x86_64.opkit) for="Linux (64-bit Intel/AMD)" ;;
+                *) for="" ;;
+              esac
+              echo "| \`$f\` | $for |"
+            done
+            echo
+            echo "Licence: ${LICENCE:-see LICENSE}. Checksums: \`SHA256SUMS.txt\`."
+          } > ../notes.md
+          cat ../notes.md
+      - name: Make or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          TITLE: ${{ needs.check.outputs.name }} ${{ needs.check.outputs.version }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac   # v1.1.0-beta.1
+          [ "$DRAFT" = true ] && flags+=(--draft)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Made on the website first: add the files, keep what was written.
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" out/* --title "$TITLE" \
+              --notes-file notes.md --generate-notes "${flags[@]}"
+          fi

@@ -1,0 +1,17 @@
+# .github/workflows/release.yml in the STEP Import kit (has a helper
+# program with its own Python and OpenCascade, so one file per platform).
+name: Release
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  release:
+    uses: operandi3d/kit-tools/.github/workflows/kit-release.yml@v1
+    permissions:
+      contents: write
+    with:
+      min-operandi: "0.2.0"
+      # Start with the one platform that's been tried; add
+      # linux-x86_64 and windows-x86_64 once build-kit.sh is tested there.
+      platforms: macos-aarch64
+      test-command: bin/$KIT_PLATFORM/python/bin/python3 -I -m unittest discover -s helper/tests
