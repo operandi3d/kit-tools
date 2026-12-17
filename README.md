@@ -50,4 +50,4 @@ move `v1`; anything that would break a caller becomes `v2`.
 
 ## Licence
 
-GPL-3.0-or-later, like Operandi. See [LICENSE](LICENSE).
+MIT, like the rest of the Operandi kit SDK, so kits that use these workflows can have any licence. See [LICENSE](LICENSE).
